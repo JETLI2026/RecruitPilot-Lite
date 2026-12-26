@@ -229,8 +229,19 @@ def write_csv(path,raw,codec,fields,rows):
         self.assertTrue(Path(first["path"]).is_file())
         self.assertEqual(find_row(read_ledger(official)[1],alias,job)["简历路径"],first["path"])
         self.assertEqual(find_row(read_ledger(official)[1],"示例甲",job)["简历路径"],"")
+        # Simulate migrated record with valid existing path but lower state on both ledgers.
+        from receipt_bridge import official_ledger
+        from lite import write_ledger
+        mod,path,raw,codec,fields,rows=official_ledger(cli)
+        find_row(rows,alias,job)["状态"]="已要简历"
+        mod.write_csv(path,raw,codec,fields,rows)
+        fields,rows=read_ledger(self.ledger)
+        find_row(rows,alias,job)["状态"]="已要简历"
+        write_ledger(self.ledger,fields,rows)
         result=intake_step(cli,self.profiles,self.ledger,self.log,job,"示例甲",obs,chat,alias=alias)
         self.assertEqual(result["next"],"skip")
+        self.assertEqual(find_row(read_ledger(official)[1],alias,job)["状态"],"简历已入库")
+        self.assertEqual(find_row(read_ledger(self.ledger)[1],alias,job)["状态"],"简历已入库")
         second=archive_verified(cli,self.ledger,"漏行示例",job,source,archive)
         self.assertEqual(find_row(read_ledger(official)[1],"漏行示例",job)["简历路径"],second["path"])
         self.assertEqual(len(read_ledger(official)[1]),3)

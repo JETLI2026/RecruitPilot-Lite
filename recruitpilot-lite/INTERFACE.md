@@ -37,3 +37,5 @@ VIY @viyzhu/boss-cli-fork 0.8.13；使用现有 preflight-card、throttle、boss
 0.3.11：python -B recruitpilot-lite/scripts/report.py --workspace <相同工作区> [--date YYYY-MM-DD] [--closed] [--note <已核实待办>]。只读 actions.json、ledger.csv、profiles.json，并原子更新 reports/YYYY-MM-DD.html。历史日期的动作按该日期筛选，简历路径存量仍是当前台账状态，非历史快照。
 
 0.3.12：intake 发现真实附件直接本地补账；archive --has-verified-file 支持真实文件漏建行。已确认实际重名时 intake/archive 加 --ledger-name 原称呼（已核实背景），--name 保持原平台称呼，只用于本地补账/归档。
+
+0.3.13：`resume_source.py --workspace <已初始化工作区> show` 查看；`configure --mode workbuddy-mail|local-files --directory <现有绝对目录>` 保存；`configure --mode later` 暂缓；`list` 仅读所选目录的简历文件名。不存邮箱凭据，不直接连接邮箱，不根据文件名自动猜人岗，仍使用 archive 已验证文件入库。onboard 输出 resume_source；归档两份台账使用“简历已入库”，保留高阶状态。

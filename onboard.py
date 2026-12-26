@@ -6,6 +6,7 @@ sys.path.insert(0,str(ROOT/"recruitpilot-lite/scripts"))
 from direct import ProtectedCLI
 from profiles import load_store, gaps
 from setup import initialize_new
+from resume_source import load as resume_source_status
 
 def profile_status(work):
     db=load_store(work/"profiles.json")
@@ -73,7 +74,12 @@ def main():
     p.add_argument("--protected-root",type=Path);p.add_argument("--workspace",type=Path)
     p.add_argument("--bash",required=True);p.add_argument("--confirm-new-account",action="store_true")
     try:
-        result=start(p.parse_args())
+        a=p.parse_args()
+        result=start(a)
+        work=(a.workspace or ROOT/"lite_work").resolve()
+        if result["status"]!="blocked":
+            try:result["resume_source"]=resume_source_status(work)
+            except (OSError,ValueError,KeyError):result["resume_source"]={"mode":"unset","note":"收取配置不可读，招聘仍可继续"}
     except (OSError,ValueError,subprocess.CalledProcessError) as e:
         result={"status":"blocked","next":str(e)}
     print(json.dumps(result,ensure_ascii=False))

@@ -103,11 +103,11 @@ def record_received(cli,ledger,name,job,chat,raw_name=None):
     row=resume_row(rows,fields,name,job,raw_name)
     prior=next((n.strip() for n in row["备注"].split(" | ") if n.strip().startswith(marker)),None)
     marker=prior or marker+"；证据摘要:"+hashlib.sha256(chat.encode("utf8")).hexdigest()[:12]
-    advance_row(row,mod.STAGES,"简历已收",marker)
     existing=row["简历路径"]
     linked=bool(existing and Path(existing).is_absolute() and Path(existing).suffix.lower() in (".pdf",".doc",".docx",".rtf") and Path(existing).is_file())
+    advance_row(row,mod.STAGES,"简历已入库" if linked else "简历已收",marker)
     mod.write_csv(path,raw,codec,fields,rows)
-    update_ledger(ledger,name,job,"已归档" if linked else "简历已收",marker,existing if linked else None)
+    update_ledger(ledger,name,job,row["状态"],marker,existing if linked else None)
     return linked
 
 def mark_reply(cli,name,job):
@@ -147,5 +147,5 @@ def archive_verified(cli,ledger,name,job,source,directory,raw_name=None):
     if raw_name and raw_name!=name:marker+="；平台称呼:"+raw_name
     advance_row(row,mod.STAGES,"简历已入库",marker)
     mod.write_csv(official,raw,codec,fields,rows)
-    update_ledger(ledger,name,job,"已归档",marker,str(dest))
+    update_ledger(ledger,name,job,row["状态"],marker,str(dest))
     return {"status":"archived","path":str(dest)}

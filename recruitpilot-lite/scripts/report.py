@@ -67,7 +67,7 @@ def render(d, day, closed=False, note=""):
         if not rows:return '<p class="empty">暂无记录</p>'
         return '<div class="scroll"><table><thead><tr>'+''.join('<th>'+e(x)+'</th>' for x in head)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+e(x)+'</td>' for x in r)+'</tr>' for r in rows)+'</tbody></table></div>'
     metrics=[(lab,num(d["totals"][k]),"今日发起 · 已确认") for k,lab in zip(KINDS[:3],LABELS[:3])]
-    metrics += [("已收简历",len(d["todo"])+len(d["paths"]),"台账当前累计"),("已归档",len(d["paths"]),"本地文件已关联"),("待归档",len(d["todo"]),"已收但未保存或关联")]
+    metrics += [("已收简历",len(d["todo"])+len(d["paths"]),"以已入账为准"),("已归档",len(d["paths"]),"本地文件已关联"),("待归档",len(d["todo"]),"已收但未保存或关联")]
     resume_links='<div class="scroll"><table><thead><tr><th>姓名</th><th>岗位</th><th>简历</th></tr></thead><tbody>'+''.join('<tr><td>'+e(name)+'</td><td>'+e(job)+'</td><td><a class="btn" href="'+e(uri)+'" target="_blank" rel="noopener">查看简历</a></td></tr>' for name,job,uri in d["paths"])+'</tbody></table></div>' if d["paths"] else '<p class="empty">暂无已归档简历</p>'
     cards=''.join('<article><span>'+e(l)+'</span><b>'+e(n)+'</b><small>'+e(h)+'</small></article>' for l,n,h in metrics)
     stars=''.join('<article><span>'+e("⭐"*i if i else "未评级")+'</span><b>'+num(d["stars"][i])+'</b></article>' for i in (3,2,1,0))
