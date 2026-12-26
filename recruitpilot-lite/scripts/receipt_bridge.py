@@ -25,12 +25,12 @@ def run(cli,script,*args):
         raise ValueError("原共享回执入口未通过；保留待核，不再发送")
     return p.stdout
 
-def bind(cli,action_log,local_id,kind,name,job,basis="",rating=2):
+def bind(cli,action_log,local_id,kind,name,job,basis="",rating=None):
     avoid=cli.root/".throttle/avoid-list.tsv"
     if avoid.is_file():
         blocked={l.split("\t",1)[0].strip() for l in avoid.read_text(encoding="utf-8-sig").splitlines() if l.strip() and not l.startswith("#")}
         if name in blocked: raise ValueError("该候选人处于现有内部屏蔽名单")
-    out=run(cli,BEGIN,kind,name,job,basis,"⭐"*rating if kind=="greet" else "")
+    out=run(cli,BEGIN,kind,name,job,basis,"⭐"*rating if kind=="greet" and rating in (1,2,3) else "")
     ids=re.findall(r"^ACTION_ID=(\S+)",out,re.M)
     if len(ids)!=1:raise ValueError("原动作编号未核实")
     rows=journal(action_log)

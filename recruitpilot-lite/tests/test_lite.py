@@ -33,6 +33,23 @@ class LiteTests(unittest.TestCase):
         self.assertEqual([x["name"] for x in lite.plan(pool, ds, self.ledger, "示例岗位")], ["示例甲"])
         with self.assertRaises(ValueError): lite.recommend(RECOMMEND, "别的岗位")
 
+    def test_rating_recorded_without_default_or_regrading(self):
+        pool=lite.recommend(RECOMMEND, "示例岗位 _ 测试市")
+        base={"name":"示例甲","decision":"greet","basis":"岗位证据"}
+        self.assertIsNone(lite.plan(pool,[base],self.ledger,"示例岗")[0]["rating"])
+        self.assertEqual(lite.plan(pool,[{**base,"rating":3}],self.ledger,"示例岗")[0]["rating"],3)
+        for invalid in (0,4,True,"3"):
+            with self.assertRaises(ValueError):lite.plan(pool,[{**base,"rating":invalid}],self.ledger,"示例岗")
+        lite.stage(self.journal,self.ledger,"a","示例甲","示例岗","greet",rating=3,basis=base["basis"])
+        lite.finish(self.journal,self.ledger,"a","confirmed",self.evidence)
+        self.assertEqual(lite.journal(self.journal)[0]["rating"],3)
+        self.assertEqual(lite.journal(self.journal)[0]["basis"],base["basis"])
+        self.assertEqual(lite.read_ledger(self.ledger)[1][0]["评级"],"⭐⭐⭐")
+        lite.update_ledger(self.ledger,"示例甲","示例岗","已打招呼","其他记录",rating=1)
+        self.assertEqual(lite.read_ledger(self.ledger)[1][0]["评级"],"⭐⭐⭐")
+        lite.stage(self.journal,self.ledger,"b","其他甲","示例岗","greet")
+        lite.finish(self.journal,self.ledger,"b","confirmed",self.evidence)
+        self.assertEqual(lite.read_ledger(self.ledger)[1][1]["评级"],"")
     def test_unread_complete_and_partial(self):
         raw = "未读筛选：共 1 人（已读取全部 5 人，已到底，按未读角标筛选）。\n候选人明细：\n1. 示例甲｜示例岗｜未读:2｜消息:合成"
         self.assertEqual(lite.unread(raw)["coverage"], "complete")

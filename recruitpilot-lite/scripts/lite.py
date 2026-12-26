@@ -129,11 +129,14 @@ def plan(pool, decisions, ledger_path, job):
         old = find_row(rows, card["name"], job)
         if old and old["状态"] not in ("", "未触达", "初筛通过"):
             continue
-        out.append({"name": card["name"], "job": job, "basis": d["basis"]})
+        rating=d.get("rating")
+        if rating is not None and (type(rating) is not int or rating not in (1,2,3)):
+            raise ValueError("星级须为整数 1、2、3；未知留空，禁止猜测")
+        out.append({"name": card["name"], "job": job, "basis": d["basis"], "rating": rating})
     return out
 
 
-def update_ledger(path, name, job, state, note, resume=None):
+def update_ledger(path, name, job, state, note, resume=None, rating=None):
     fields, rows = read_ledger(path)
     row = find_row(rows, name, job)
     if not row:
@@ -147,6 +150,8 @@ def update_ledger(path, name, job, state, note, resume=None):
         row["状态"] = state
     if note and note not in row["备注"].split("\n"):
         row["备注"] = "\n".join(filter(None, (row["备注"], note)))
+    if rating in (1,2,3) and not row["评级"]:
+        row["评级"] = "⭐"*rating
     if resume:
         row["简历路径"] = resume
     write_ledger(path, fields, rows)
@@ -171,7 +176,7 @@ def save_journal(path, records):
             os.unlink(temp)
 
 
-def stage(path, ledger_path, action_id, name, job, action):
+def stage(path, ledger_path, action_id, name, job, action, rating=None, basis=None):
     require_sandbox(path)
     require_sandbox(ledger_path)
     records = journal(path)
@@ -194,6 +199,8 @@ def stage(path, ledger_path, action_id, name, job, action):
         raise ValueError("该同类动作已确认或待核，不可重发")
     records.append({"id": action_id, "name": name, "job": job, "action": action, "status": "pending",
                     "created": datetime.now(timezone.utc).isoformat()})
+    if action == "greet":
+        records[-1].update(rating=rating, basis=basis)
     save_journal(path, records)
     return records[-1]
 
@@ -216,7 +223,7 @@ def finish(path, ledger_path, action_id, result, evidence_file):
     save_journal(path, records)
     if result == "confirmed":
         update_ledger(ledger_path, row["name"], row["job"], ACTIONS[row["action"]],
-                      f'【Lite:{action_id}】{row["action"]} 已核实')
+                      f'【Lite:{action_id}】{row["action"]} 已核实', rating=row.get("rating"))
     return row
 
 

@@ -63,6 +63,22 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(r["actions"][0]["status"],"confirmed")
         self.assertEqual(journal(self.log)[0]["status"],"confirmed")
         self.assertTrue(self.ledger.exists())
+    def test_greet_rating_transmitted_and_returned(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from receipt_bridge import bind
+        after=RECOMMEND.replace("可打招呼","已打招呼")
+        cli=FakeCLI(self.root,[(0,"已对 示例甲 点击“打招呼”。\n"+after)])
+        ds=[{**self.ds[0],"rating":3}]
+        result=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",ds,self.pool,1)
+        row=result["actions"][0]
+        self.assertEqual((row["rating"],row["basis"]),(3,ds[0]["basis"]))
+        guarded=SimpleNamespace(root=self.root,env={})
+        with patch("receipt_bridge.run",return_value="ACTION_ID=test-receipt") as mocked:
+            bind(guarded,self.log,row["id"],"greet","示例甲","示例岗位",ds[0]["basis"],3)
+            self.assertEqual(mocked.call_args.args[-1],"⭐⭐⭐")
+            bind(guarded,self.log,row["id"],"greet","示例甲","示例岗位",ds[0]["basis"],None)
+            self.assertEqual(mocked.call_args.args[-1],"")
     def test_two_current_cards_without_switching_recommendation(self):
         raw=RECOMMEND.replace("已有联系｜已打招呼","合成经历｜可打招呼")
         one=raw.replace("示例甲｜经历:虚构业务经验｜可打招呼","示例甲｜经历:虚构业务经验｜已打招呼")

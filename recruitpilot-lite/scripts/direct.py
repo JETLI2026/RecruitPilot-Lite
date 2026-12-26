@@ -189,8 +189,8 @@ def greet_screen(cli,profiles,ledger,journal,job,decisions,pool,maximum):
             results.append({"name":name,"status":"ambiguous-current-card"})
             continue
         aid=uuid4().hex
-        stage(journal,ledger,aid,name,job,"greet")
-        if isinstance(cli,ProtectedCLI):bind(cli,journal,aid,"greet",name,job,target["basis"],2)
+        stage(journal,ledger,aid,name,job,"greet",rating=target["rating"],basis=target["basis"])
+        if isinstance(cli,ProtectedCLI):bind(cli,journal,aid,"greet",name,job,target["basis"],target["rating"])
         rc,raw,receipt=cli.call("greet","greet",name)  # no --job reselect
         # Never declare a click a delivered greeting. Keep explicit pending until
         # actual conversation/message evidence is verified in the batch-end review.
@@ -216,6 +216,8 @@ def greet_screen(cli,profiles,ledger,journal,job,decisions,pool,maximum):
         else:
             finish(journal,ledger,row["id"],"confirmed",receipt)
         row["status"]="confirmed"
+        row["rating"]=target["rating"]
+        row["basis"]=target["basis"]
         row["proof"]=str(receipt)
     return {"actions":results,"stopped":stopped}
 
