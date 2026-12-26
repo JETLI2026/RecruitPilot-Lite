@@ -1,0 +1,15 @@
+# Local runtime and personal recruitment data
+/lite_work/
+/02-sourcing/
+/简历/
+/简历归档/
+**/.throttle/
+**/__pycache__/
+*.pyc
+*.log
+*.pdf
+*.docx
+*.xlsx
+*.zip
+.env
+.env.*

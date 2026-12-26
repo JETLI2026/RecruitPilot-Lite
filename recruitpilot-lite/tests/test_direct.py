@@ -1,0 +1,157 @@
+import sys,tempfile,unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+from profiles import save_draft,confirm
+from test_profiles import PROFILE
+from direct import greet_screen,intake_step,actual_greet_proof,actual_intake_proof,snapshot,talent_search,chat_text
+from lite import recommend,journal
+from test_lite import RECOMMEND
+
+class FakeCLI:
+    def __init__(self,root,replies):self.root=root;self.replies=iter(replies);self.calls=[]
+    def call(self,kind,*args):
+        self.calls.append((kind,)+args);rc,raw=next(self.replies)
+        path=self.root/("fake-"+str(len(self.calls))+".log");path.write_text(raw,encoding="utf-8")
+        return rc,raw,path
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.root=Path(t.name);(self.root/".recruitpilot-lite-sandbox").touch()
+        self.profiles=self.root/"profiles.json";self.ledger=self.root/"ledger.csv";self.log=self.root/"actions.json"
+        r=save_draft(self.profiles,{**PROFILE,"resume_phrase":"合成常用语"});confirm(self.profiles,"示例岗位",r["draft_revision"])
+        self.pool=recommend(RECOMMEND,PROFILE["platform_job"])
+        self.ds=[{"name":"示例甲","decision":"greet","basis":"合成岗位技能"}]
+    def test_prepare_recommend_only_when_wrong_job(self):
+        wrong=RECOMMEND.replace(PROFILE["platform_job"],"其他岗位")
+        cli=FakeCLI(self.root,[(0,wrong),(0,RECOMMEND)])
+        pool,_=snapshot(cli,self.profiles,"示例岗位",prepare=True)
+        self.assertEqual(pool,self.pool)
+        self.assertEqual(cli.calls,[("read","recommend"),("read","recommend",PROFILE["platform_job"])])
+        cli=FakeCLI(self.root,[(0,RECOMMEND)])
+        snapshot(cli,self.profiles,"示例岗位",prepare=True)
+        self.assertEqual(cli.calls,[("read","recommend")])
+        cli=FakeCLI(self.root,[(0,wrong)])
+        with self.assertRaises(ValueError):snapshot(cli,self.profiles,"示例岗位")
+        self.assertEqual(len(cli.calls),1)
+    def test_talent_search_guarded_read_only(self):
+        base=PROFILE["platform_job"].split(" _ ",1)[0]
+        raw=f"常规搜索结果（关键词：专业技能；当前岗位：{base}；城市：测试市）\n共 1 人\n\n1. 示例**｜合成资料"
+        cli=FakeCLI(self.root,[(0,raw)])
+        result=talent_search(cli,self.profiles,"示例岗位","专业技能",city="测试市",degree="本科及以上")
+        self.assertEqual(result["count"],1)
+        self.assertEqual(cli.calls,[("read","search","专业技能","--city","测试市","--job",base,"--degree","本科及以上")])
+        cli=FakeCLI(self.root,[(0,raw.replace(f"当前岗位：{base}","当前岗位：不限职位"))])
+        self.assertEqual(talent_search(cli,self.profiles,"示例岗位","专业技能",city="测试市",all_positions=True)["platform_filter"],"不限职位")
+        self.assertNotIn("--job",cli.calls[0])
+        self.assertFalse(self.ledger.exists())
+        cli=FakeCLI(self.root,[(0,raw.replace("测试市）","错误市）"))])
+        with self.assertRaises(ValueError):talent_search(cli,self.profiles,"示例岗位","专业技能",city="测试市")
+        self.assertEqual(len(cli.calls),1)
+    def test_chat_index_resolves_only_current_workspace(self):
+        import json
+        log=self.root/"real.log";log.write_text("sample chat",encoding="utf8")
+        idx=self.root/"chat.json";idx.write_text(json.dumps({"chat":str(log)}),encoding="utf8")
+        self.assertEqual(chat_text(idx,self.root),"sample chat")
+        self.assertEqual(chat_text(log,self.root),"sample chat")
+        idx.write_text(json.dumps({"chat":str(self.root.parent/"outside.log")}),encoding="utf8")
+        with self.assertRaises(ValueError):chat_text(idx,self.root)
+    def test_direct_greet_cli_same_page_and_batch_review(self):
+        after=RECOMMEND.replace("可打招呼","已打招呼")
+        cli=FakeCLI(self.root,[(0,"已对 示例甲 点击“打招呼”。\n"+after)])
+        r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds,self.pool,3)
+        self.assertEqual(cli.calls,[("greet","greet","示例甲")])
+        self.assertEqual(r["actions"][0]["status"],"confirmed")
+        self.assertEqual(journal(self.log)[0]["status"],"confirmed")
+        self.assertTrue(self.ledger.exists())
+    def test_two_current_cards_without_switching_recommendation(self):
+        raw=RECOMMEND.replace("已有联系｜已打招呼","合成经历｜可打招呼")
+        one=raw.replace("示例甲｜经历:虚构业务经验｜可打招呼","示例甲｜经历:虚构业务经验｜已打招呼")
+        two=one.replace("示例乙｜合成经历｜可打招呼","示例乙｜合成经历｜已打招呼")
+        cli=FakeCLI(self.root,[(0,"已对 示例甲 点击“打招呼”。\n"+one),(0,"已对 示例乙 点击“打招呼”。\n"+two)])
+        r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds+[{"name":"示例乙","decision":"greet","basis":"岗位技能"}],recommend(raw,PROFILE["platform_job"]),2)
+        self.assertEqual([x["status"] for x in r["actions"]],["confirmed","confirmed"])
+        self.assertEqual(cli.calls,[("greet","greet","示例甲"),("greet","greet","示例乙")])
+    def test_clicked_without_card_transition_stops(self):
+        cli=FakeCLI(self.root,[(0,"已对 示例甲 点击“打招呼”。\n"+RECOMMEND)])
+        r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds,self.pool,2)
+        self.assertTrue(r["stopped"])
+        self.assertEqual(journal(self.log)[0]["status"],"pending")
+    def test_archive_real_file_into_existing_ledger(self):
+        from receipt_bridge import archive_verified
+        from lite import update_ledger, read_ledger
+        from types import SimpleNamespace
+        root=self.root/"sample-project"; root.mkdir(); official_dir=root/"02-sourcing";official_dir.mkdir();(official_dir/".recruitpilot-lite-sandbox").touch()
+        official=official_dir/"dedup-ledger.csv";update_ledger(official,"示例甲","示例岗位","简历已收","保留备注")
+        archive_dir=root/"简历";archive_dir.mkdir()
+        adapter=root/"guard";(adapter/"scripts").mkdir(parents=True)
+        # Simulate only the old local CSV API; no browser calls.
+        (adapter/"scripts/ledger-actions.py").write_text("""from pathlib import Path
+from lite import read_ledger as read, write_ledger
+STAGES=('未触达','已打招呼','已回复','已要简历','简历已收','简历已入库','已推荐','已约面')
+def ledger_path():return Path(__file__).parents[2]/'02-sourcing/dedup-ledger.csv'
+def read_ledger(path):
+ fields,rows=read(path)
+ return path.read_bytes(),'utf-8-sig',fields,rows
+def write_csv(path,raw,codec,fields,rows):
+ assert path.read_bytes()==raw
+ write_ledger(path,fields,rows)
+""",encoding="utf8")
+        f=self.root/"sample.pdf";f.write_bytes(b"synthetic PDF")
+        result=archive_verified(SimpleNamespace(root=adapter),self.ledger,"示例甲","示例岗位",f,archive_dir)
+        self.assertTrue(Path(result["path"]).is_file())
+        row=read_ledger(official)[1][0]
+        self.assertEqual(row["状态"],"简历已入库")
+        self.assertIn("保留备注",row["备注"])
+        saved=official.read_bytes()
+        archive_verified(SimpleNamespace(root=adapter),self.ledger,"示例甲","示例岗位",f,archive_dir)
+        self.assertEqual(official.read_bytes(),saved)
+    def test_scope_retry_only_after_select_list_not_on_platform_failure(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from direct import ProtectedCLI
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.root=self.root/"guard";cli.work=self.root;cli.bash="bash";cli.env={}
+        helper=self.root/"_deliver/RP216/candidate/scripts";helper.mkdir(parents=True);(helper/"inbox-headed.sh").touch()
+        cli.shell=lambda *args:0
+        fail={"items":[],"issue":"select:list","stopReason":"部分，原生未读筛选未确认"}
+        good={"items":[],"binding":{"base":"示例岗位","city":"测试市","label":"示例岗位 _ 测试市 8-10K","jobKey":"100"},"stopReason":"完整，已证实列表尾"}
+        calls=[]
+        def fake(cmd,**kwargs):
+            calls.append(cmd)
+            Path(kwargs["env"]["RP216_RESULT"]).write_text(json.dumps(fail if len(calls)==1 else good),encoding="utf8")
+            return SimpleNamespace(returncode=0)
+        with patch("direct.subprocess.run",side_effect=fake):
+            data,_=cli.scoped_unread("示例岗位 _ 测试市 8-10K",40)
+        self.assertEqual(data,good);self.assertEqual(len(calls),2)
+        def partial(cmd,**kwargs):
+            Path(kwargs["env"]["RP216_RESULT"]).write_text(json.dumps({**good,"issue":"read:tail-marker-missing","stopReason":"部分"}),encoding="utf8")
+            return SimpleNamespace(returncode=0)
+        with patch("direct.subprocess.run",side_effect=partial):
+            with self.assertRaisesRegex(ValueError,"未证实完整"):
+                cli.scoped_unread("示例岗位 _ 测试市 8-10K",40)
+        with patch("direct.subprocess.run",return_value=SimpleNamespace(returncode=42)) as mock:
+            with self.assertRaises(ValueError):cli.scoped_unread("示例岗位 _ 测试市 8-10K",40)
+            self.assertEqual(mock.call_count,1)
+    def test_platform_stop_does_not_continue_or_confirm(self):
+        cli=FakeCLI(self.root,[(42,"平台已停止自动操作")])
+        r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds,self.pool,3)
+        self.assertTrue(r["stopped"]);self.assertEqual(len(cli.calls),1)
+        self.assertEqual(journal(self.log)[0]["status"],"pending")
+    def test_direct_resume_native_action_and_clear_not_sent(self):
+        chat="成功进入候选人聊天：示例甲\n沟通职位: 示例岗位 _ 测试市\n附件简历消息：未发现（仅当前已加载消息）"
+        obs={"fit":"suitable","basis":"合成技能","attachment":"none-visible","request_state":"not-found"}
+        cli=FakeCLI(self.root,[(0,chat),(1,"当前「求简历」不可用。Boss 要求双方各至少发送一条消息后才可以向对方请求附件简历")])
+        r=intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat)
+        self.assertEqual(cli.calls[-1],("resume","action","request-attachment-resume"))
+        self.assertEqual(r["status"],"not-sent")
+        self.assertEqual(journal(self.log)[0]["status"],"not-sent")
+    def test_actual_reply_evidence_not_click_message(self):
+        chat="成功进入候选人聊天：示例甲\n沟通职位: 示例岗位\n[you] 21:46 合成问候"
+        self.assertTrue(actual_greet_proof(chat,"示例甲","示例岗位","21:46","合成问候"))
+        self.assertFalse(actual_greet_proof(chat,"示例甲","不同岗位","21:46","合成问候"))
+        self.assertFalse(actual_intake_proof(chat,chat,"request"))
+        self.assertTrue(actual_intake_proof(chat,chat+"\n[system] 21:50 简历请求已发送","request"))
+        self.assertTrue(actual_intake_proof(chat,chat+"\n[candidate] 21:50 示例.pdf · 点击预览附件简历","agree"))
+        self.assertFalse(actual_intake_proof(chat,chat+"\n[candidate] 21:50 对方想发送附件简历给您，您是否同意 · 拒绝","agree"))
+
+if __name__=="__main__":unittest.main()
