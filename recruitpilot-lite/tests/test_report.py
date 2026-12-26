@@ -18,9 +18,10 @@ class ReportTest(unittest.TestCase):
                      dict(name="示例丙",job="示例岗",action="request",status="pending",created=now.isoformat())]
             journal=work/"actions.json";journal.write_text(json.dumps(actions),encoding="utf8")
             ledger=work/"ledger.csv"
+            sample=work/"example.pdf";sample.write_bytes(b"synthetic PDF")
             with ledger.open("w",encoding="utf-8-sig",newline="") as f:
                 w=csv.DictWriter(f,fieldnames=lite.HEADER);w.writeheader()
-                for name,status,path in [("示例甲","简历已收",""),("示例乙","简历已入库","example.pdf")]:
+                for name,status,path in [("示例甲","简历已收",""),("示例乙","简历已入库",str(sample))]:
                     w.writerow(dict.fromkeys(lite.HEADER,"")|{"姓名":name,"应聘岗位":"示例岗","状态":status,"简历路径":path})
             saved=(journal.read_bytes(),ledger.read_bytes())
             result=report.collect(work,day)
@@ -32,6 +33,9 @@ class ReportTest(unittest.TestCase):
             self.assertIn("当日收工汇总",page.read_text("utf8"))
             self.assertIn("&lt;example&gt;",page.read_text("utf8"))
             self.assertIn("&lt;待核&gt;",page.read_text("utf8"))
+            self.assertIn(sample.as_uri(),page.read_text("utf8"))
+            self.assertIn("查看简历",page.read_text("utf8"))
+            self.assertNotIn("简历路径待核",page.read_text("utf8"))
             with patch.object(sys,"argv",["report.py","--workspace",str(work)]):report.main()
             self.assertIn("今日阶段汇总",page.read_text("utf8"))
             self.assertEqual((journal.read_bytes(),ledger.read_bytes()),saved)

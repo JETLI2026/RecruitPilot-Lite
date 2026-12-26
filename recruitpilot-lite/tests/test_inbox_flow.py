@@ -22,6 +22,8 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.decide()["next"],"pending")
         sample=self.root/"proof.txt";sample.write_text("仅合成",encoding="utf-8")
         finish(self.log,self.ledger,"a","confirmed",sample)
+        from lite import read_ledger
+        self.assertEqual(read_ledger(self.ledger)[1][0]["状态"],"已回复")
         self.assertEqual(self.decide(button="unavailable-confirmed-not-sent")["next"],"human-review")
         self.assertEqual(self.decide()["next"],"request")
     def test_first_incoming_message_replies_before_request(self):

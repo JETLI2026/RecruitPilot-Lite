@@ -3,7 +3,10 @@ No browser code, no new account locks, no change to the official guard or ledger
 """
 import re
 import subprocess
-from lite import journal, save_journal, finish, read_ledger, find_row
+import hashlib
+import importlib.util
+from pathlib import Path
+from lite import journal, save_journal, finish, read_ledger, find_row, update_ledger
 
 BEGIN = '''DIR="$1/scripts"; shift; . "$DIR/action-receipt.sh" || exit 11
 ACTION_ROUND=lite-direct-pilot; ACTION_LEDGER_JOB="$3"
@@ -53,13 +56,70 @@ def settle(cli, action_log, ledger, local_id, result, proof):
         row=find_row(rows,r["name"],r["job"])
         if not row or oid not in row["备注"]:
             raise ValueError("平台已确认，原台账补记待核；不得重发")
+    if result=="confirmed" and r["action"]=="reply":mark_reply(cli,r["name"],r["job"])
     finish(action_log,ledger,local_id,result,proof)
     return oid
 
-def archive_verified(cli,ledger,name,job,source,directory):
-    from pathlib import Path
-    import hashlib, importlib.util, shutil
-    from lite import archive, update_ledger
+def ledger_alias(name, alias):
+    # Only a confirmed real collision may use a descriptive local suffix.
+    if not alias:return name
+    if not alias.startswith(name+"（") or not alias.endswith("）") or len(alias)>100:
+        raise ValueError("同岗重名仅使用 原称呼（已核实背景）")
+    suffix=alias[len(name)+1:-1].strip()
+    if not suffix or re.fullmatch(r"\d+\s*年(?:经验)?",suffix) or re.search(r"[\r\n\t（）]",suffix):
+        raise ValueError("后缀必须是可区分的已核实业务背景")
+    return alias
+
+def official_ledger(cli):
+    spec=importlib.util.spec_from_file_location("rp_ledger_local",cli.root/"scripts/ledger-actions.py")
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    path=mod.ledger_path()
+    return mod,path,*mod.read_ledger(path)
+
+def resume_row(rows,fields,name,job,raw_name=None):
+    row=find_row(rows,name,job)
+    if row:return row
+    if raw_name and raw_name!=name and not find_row(rows,raw_name,job):
+        raise ValueError("未发现同岗原称呼记录，勿为正常候选人加后缀")
+    row=dict.fromkeys(fields,"")
+    row.update({"序号":str(1+max((int(r["序号"]) for r in rows if r["序号"].isdigit()),default=0)),
+                "姓名":name,"应聘岗位":job})
+    rows.append(row)
+    return row
+
+def advance_row(row,stages,state,marker):
+    prev=row["状态"]
+    if not prev or prev in stages and stages.index(prev)<stages.index(state):
+        row["状态"]=state
+    if marker not in row["备注"]:
+        row["备注"]=" | ".join(filter(None,(row["备注"],marker)))
+
+def record_received(cli,ledger,name,job,chat,raw_name=None):
+    # Called only after the existing exact conversation/role validation and positive
+    # attachment evidence. This is a local observation, not a platform action receipt.
+    marker="【已收附件】会话已核实"
+    if raw_name and raw_name!=name:marker+="；平台称呼:"+raw_name
+    mod,path,raw,codec,fields,rows=official_ledger(cli)
+    row=resume_row(rows,fields,name,job,raw_name)
+    prior=next((n.strip() for n in row["备注"].split(" | ") if n.strip().startswith(marker)),None)
+    marker=prior or marker+"；证据摘要:"+hashlib.sha256(chat.encode("utf8")).hexdigest()[:12]
+    advance_row(row,mod.STAGES,"简历已收",marker)
+    existing=row["简历路径"]
+    linked=bool(existing and Path(existing).is_absolute() and Path(existing).suffix.lower() in (".pdf",".doc",".docx",".rtf") and Path(existing).is_file())
+    mod.write_csv(path,raw,codec,fields,rows)
+    update_ledger(ledger,name,job,"已归档" if linked else "简历已收",marker,existing if linked else None)
+    return linked
+
+def mark_reply(cli,name,job):
+    # Also works when an older colleague's protection root is retained.
+    mod,path,raw,codec,fields,rows=official_ledger(cli)
+    row=find_row(rows,name,job)
+    if row and (not row["状态"] or row["状态"] in mod.STAGES and mod.STAGES.index(row["状态"])<mod.STAGES.index("已回复")):
+        row["状态"]="已回复"
+        mod.write_csv(path,raw,codec,fields,rows)
+
+def archive_verified(cli,ledger,name,job,source,directory,raw_name=None):
+    import shutil
     # The actual attachment has already been obtained via the authorized email or
     # local download route. No new browser download or external upload is invented.
     allowed=[(cli.root.parent/n).resolve() for n in ("简历","简历归档")]
@@ -67,12 +127,8 @@ def archive_verified(cli,ledger,name,job,source,directory):
     if target not in allowed or not target.is_dir():raise ValueError("使用项目现有本地简历目录")
     source=source.resolve()
     if not source.is_file() or source.suffix.lower() not in (".pdf",".doc",".docx",".rtf") or not source.stat().st_size:raise ValueError("实际简历文件不存在")
-    spec=importlib.util.spec_from_file_location("rp_ledger_archive",cli.root/"scripts/ledger-actions.py")
-    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-    official=mod.ledger_path()
-    raw,codec,fields,rows=mod.read_ledger(official)
-    row=find_row(rows,name,job)
-    if not row:raise ValueError("正式台账无此岗位候选人，先核对原会话并收简历")
+    mod,official,raw,codec,fields,rows=official_ledger(cli)
+    row=resume_row(rows,fields,name,job,raw_name)
     digest=hashlib.sha256(source.read_bytes()).hexdigest()
     if source.parent==target:dest=source
     else:
@@ -87,10 +143,9 @@ def archive_verified(cli,ledger,name,job,source,directory):
         raise ValueError("台账已有另一份真实简历，避免覆盖")
     if old and old!=str(dest) and old not in row["备注"]:row["备注"]=" | ".join(filter(None,(row["备注"],"原简历路径:"+old)))
     row["简历路径"]=str(dest)
-    stages=mod.STAGES; prev=row["状态"]
-    if not prev or prev in stages and stages.index(prev)<stages.index("简历已入库"):row["状态"]="简历已入库"
     marker="实际附件归档:"+digest[:12]
-    if marker not in row["备注"]:row["备注"]=" | ".join(filter(None,(row["备注"],marker)))
+    if raw_name and raw_name!=name:marker+="；平台称呼:"+raw_name
+    advance_row(row,mod.STAGES,"简历已入库",marker)
     mod.write_csv(official,raw,codec,fields,rows)
     update_ledger(ledger,name,job,"已归档",marker,str(dest))
     return {"status":"archived","path":str(dest)}

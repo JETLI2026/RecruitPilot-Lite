@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 HEADER = ["序号", "姓名", "应聘岗位", "现职/背景", "评级", "状态", "来源轮次", "简历路径", "备注",
           "in_moka_pool", "moka_app_id", "moka_in_at", "moka_stage", "recommend_at", "recommend_to",
           "interview_at", "reject_reason"]
-ACTIONS = {"greet": "已打招呼", "reply": "", "request": "已要简历", "agree": "简历已收"}
+ACTIONS = {"greet": "已打招呼", "reply": "已回复", "request": "已要简历", "agree": "简历已收"}
 STAGES = ["", "未触达", "初筛通过", "已打招呼", "已回复", "已要简历", "简历已收", "已归档", "简历已入库", "已推荐", "已约面"]
 
 

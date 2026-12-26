@@ -1,4 +1,4 @@
-# Lite 0.3.11 接口
+# Lite 0.3.12 接口
 
 VIY @viyzhu/boss-cli-fork 0.8.13；使用现有 preflight-card、throttle、boss-exec 和 action-receipt/ledger-actions，复用账号保护及唯一正式台账。按岗原生未读使用原已审核的 RP216 inbox-headed CLI 扩展（不是旧承接业务流程）。不直接连浏览器，不修改旧技能、CLI 或用户配置。
 
@@ -35,3 +35,5 @@ VIY @viyzhu/boss-cli-fork 0.8.13；使用现有 preflight-card、throttle、boss
 0.3.10：decisions 中的 rating 为整数 1–3；已确认招呼的星级与 basis 随原有回执及动作日志保存，旧名单缺 rating 留空/待评级，绝不默认2星。每轮按 SKILL.md 输出业务反馈，不新增浏览器动作。
 
 0.3.11：python -B recruitpilot-lite/scripts/report.py --workspace <相同工作区> [--date YYYY-MM-DD] [--closed] [--note <已核实待办>]。只读 actions.json、ledger.csv、profiles.json，并原子更新 reports/YYYY-MM-DD.html。历史日期的动作按该日期筛选，简历路径存量仍是当前台账状态，非历史快照。
+
+0.3.12：intake 发现真实附件直接本地补账；archive --has-verified-file 支持真实文件漏建行。已确认实际重名时 intake/archive 加 --ledger-name 原称呼（已核实背景），--name 保持原平台称呼，只用于本地补账/归档。

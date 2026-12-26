@@ -10,7 +10,7 @@ from uuid import uuid4
 from profiles import get_profile, chat_job_match, route_unread, load_store
 from lite import recommend, plan, stage, finish, require_sandbox, journal as read_actions
 from inbox_flow import next_step
-from receipt_bridge import bind, settle
+from receipt_bridge import bind, settle, ledger_alias, record_received
 
 class ProtectedCLI:
     def __init__(self,root,work,bash="bash"):
@@ -252,8 +252,25 @@ def current_chat(cli,name,job,profiles,ledger=None,scope=None):
         raise ValueError(f"当前会话或岗位无法确认，停止写动作（日志={path}）")
     return raw,path
 
-def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None):
+def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None,alias=None):
     step=next_step(profiles,ledger,journal,job,name,chat,obs,scope)
+    local_name=ledger_alias(name,alias)
+    # Positive UI attachment evidence is independent of candidate fit or our own click.
+    received=("附件简历消息：已收到（仅当前已加载消息）" in chat.splitlines()
+              or any(l.startswith("[candidate]") and "点击预览附件简历" in l and
+                     re.search(r"\.(?:pdf|docx?|rtf)\s*·",l,re.I) for l in chat.splitlines()))
+    if received:
+        if isinstance(cli,ProtectedCLI):
+            linked=record_received(cli,ledger,local_name,job,chat,name)
+        else:
+            from lite import update_ledger
+            update_ledger(ledger,local_name,job,"简历已收","【已收附件】会话已核实")
+            linked=False
+        if step["next"]=="pending":return {**step,"received_recorded":True,"ledger_name":local_name}
+        return {"next":"skip" if linked else "archive","received_recorded":True,"ledger_name":local_name,
+                "reason":"已有本地简历关联" if linked else "已登记收到附件，请下载并归档"}
+    if alias:
+        return {"next":"human-review","reason":"已确认同岗重名：后缀仅用于本地归档，不通过姓名自动对外发送"}
     act=step["next"]
     if act not in ("request","reply","agree"):return step
     # Only process the explicitly bound current conversation. No unrelated-candidate scan.
@@ -312,8 +329,8 @@ def main():
     q=s.add_parser("greet");q.add_argument("--job",required=True);q.add_argument("--pool",type=Path,required=True);q.add_argument("--decisions",type=Path,required=True);q.add_argument("--max",type=int,required=True)
     q=s.add_parser("unread");q.add_argument("--limit",type=int,default=100);q.add_argument("--job")
     q=s.add_parser("chat");q.add_argument("--job",required=True);q.add_argument("--name",required=True);q.add_argument("--scope",type=Path)
-    q=s.add_parser("intake");q.add_argument("--job",required=True);q.add_argument("--name",required=True);q.add_argument("--chat",type=Path,required=True);q.add_argument("--observation",type=Path,required=True);q.add_argument("--scope",type=Path)
-    q=s.add_parser("archive");q.add_argument("--job",required=True);q.add_argument("--name",required=True);q.add_argument("--source",type=Path,required=True);q.add_argument("--archive-dir",type=Path,required=True);q.add_argument("--has-verified-file",action="store_true")
+    q=s.add_parser("intake");q.add_argument("--ledger-name",help="仅实际同岗重名且已确认时使用本地背景后缀");q.add_argument("--job",required=True);q.add_argument("--name",required=True);q.add_argument("--chat",type=Path,required=True);q.add_argument("--observation",type=Path,required=True);q.add_argument("--scope",type=Path)
+    q=s.add_parser("archive");q.add_argument("--ledger-name",help="仅实际同岗重名且已确认时使用本地背景后缀");q.add_argument("--job",required=True);q.add_argument("--name",required=True);q.add_argument("--source",type=Path,required=True);q.add_argument("--archive-dir",type=Path,required=True);q.add_argument("--has-verified-file",action="store_true")
     a=p.parse_args()
     if not a.authorized_pilot:p.error("默认不执行真实平台；仅经确认的独占试点才可启动")
     # For this candidate, actual data stays in an isolated workspace until final migration.
@@ -344,8 +361,8 @@ def main():
                 if not a.has_verified_file:raise ValueError("仅归档已核对姓名、岗位和真实下载来源的附件文件")
                 required_profile(a.profiles,a.job)
                 from receipt_bridge import archive_verified
-                r=archive_verified(cli,a.ledger,a.name,a.job,a.source,a.archive_dir)
-            else:r=intake_step(cli,a.profiles,a.ledger,a.journal,a.job,a.name,json.loads(a.observation.read_text(encoding="utf8")),chat_text(a.chat,a.workspace),scope)
+                r=archive_verified(cli,a.ledger,ledger_alias(a.name,a.ledger_name),a.job,a.source,a.archive_dir,a.name)
+            else:r=intake_step(cli,a.profiles,a.ledger,a.journal,a.job,a.name,json.loads(a.observation.read_text(encoding="utf8")),chat_text(a.chat,a.workspace),scope,a.ledger_name)
         print(json.dumps(r,ensure_ascii=False))
     except (OSError,ValueError,KeyError) as e:p.exit(2,f"{e}\n")
 

@@ -192,6 +192,67 @@ def write_csv(path,raw,codec,fields,rows):
         with self.assertRaisesRegex(ValueError,"CLI rc=1.*fake-1.log.*未在聊天列表中找到候选人"):
             current_chat(cli,"示例甲","示例岗位",self.profiles,self.ledger)
         self.assertEqual(len(cli.calls),1)
+    def test_received_without_platform_action_and_distinct_archive(self):
+        import shutil
+        from unittest.mock import Mock
+        from direct import ProtectedCLI
+        from receipt_bridge import archive_verified
+        from lite import read_ledger,find_row
+        project=self.root/"fixture"
+        guard=project/"boss-outreach-copilot"
+        (guard/"scripts").mkdir(parents=True)
+        (guard/"templates").mkdir()
+        package=Path(__file__).resolve().parents[2]/"boss-outreach-copilot"
+        shutil.copy2(package/"scripts/ledger-actions.py",guard/"scripts/ledger-actions.py")
+        shutil.copy2(package/"templates/outreach-ledger.csv",guard/"templates/outreach-ledger.csv")
+        official_dir=project/"02-sourcing";official_dir.mkdir()
+        official=official_dir/"dedup-ledger.csv"
+        shutil.copy2(guard/"templates/outreach-ledger.csv",official)
+        archive=project/"简历";archive.mkdir()
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.root=guard;cli.work=self.root;cli.call=Mock()
+        chat="成功进入候选人聊天：示例甲\n沟通职位: "+PROFILE["platform_job"]+"\n附件简历消息：已收到（仅当前已加载消息）"
+        obs={"fit":"not-suitable","basis":"合成判断","attachment":"received"}
+        job="示例岗位"
+        for _ in range(2):
+            result=intake_step(cli,self.profiles,self.ledger,self.log,job,"示例甲",obs,chat)
+            self.assertEqual(result["next"],"archive")
+            self.assertTrue(result["received_recorded"])
+        self.assertEqual(len(read_ledger(official)[1]),1)
+        self.assertEqual(find_row(read_ledger(official)[1],"示例甲",job)["状态"],"简历已收")
+        self.assertEqual(find_row(read_ledger(self.ledger)[1],"示例甲",job)["状态"],"简历已收")
+        alias="示例甲（另一事务所）"
+        result=intake_step(cli,self.profiles,self.ledger,self.log,job,"示例甲",obs,chat,alias=alias)
+        self.assertEqual(result["ledger_name"],alias)
+        self.assertEqual(len(read_ledger(official)[1]),2)
+        source=self.root/"sample.pdf";source.write_bytes(b"test file")
+        first=archive_verified(cli,self.ledger,alias,job,source,archive,"示例甲")
+        self.assertTrue(Path(first["path"]).is_file())
+        self.assertEqual(find_row(read_ledger(official)[1],alias,job)["简历路径"],first["path"])
+        self.assertEqual(find_row(read_ledger(official)[1],"示例甲",job)["简历路径"],"")
+        result=intake_step(cli,self.profiles,self.ledger,self.log,job,"示例甲",obs,chat,alias=alias)
+        self.assertEqual(result["next"],"skip")
+        second=archive_verified(cli,self.ledger,"漏行示例",job,source,archive)
+        self.assertEqual(find_row(read_ledger(official)[1],"漏行示例",job)["简历路径"],second["path"])
+        self.assertEqual(len(read_ledger(official)[1]),3)
+        self.assertFalse(self.log.exists())
+        cli.call.assert_not_called()
+        from receipt_bridge import official_ledger,resume_row,mark_reply
+        mod,path,raw,codec,fields,rows=official_ledger(cli)
+        resume_row(rows,fields,"回复示例",job)
+        mod.write_csv(path,raw,codec,fields,rows)
+        mark_reply(cli,"回复示例",job)
+        self.assertEqual(find_row(read_ledger(official)[1],"回复示例",job)["状态"],"已回复")
+        mark_reply(cli,alias,job)
+        self.assertEqual(find_row(read_ledger(official)[1],alias,job)["状态"],"简历已入库")
+    def test_distinct_alias_never_used_to_send(self):
+        from receipt_bridge import ledger_alias
+        cli=FakeCLI(self.root,[])
+        chat="成功进入候选人聊天：示例甲\n沟通职位: "+PROFILE["platform_job"]+"\n附件简历消息：未发现（仅当前已加载消息）"
+        obs={"fit":"suitable","basis":"合成经验","attachment":"none-visible","request_state":"not-found"}
+        result=intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat,alias="示例甲（不同公司）")
+        self.assertEqual(result["next"],"human-review")
+        self.assertEqual(cli.calls,[])
+        with self.assertRaises(ValueError):ledger_alias("示例甲","示例甲（3年）")
     def test_platform_stop_does_not_continue_or_confirm(self):
         cli=FakeCLI(self.root,[(42,"平台已停止自动操作")])
         r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds,self.pool,3)
