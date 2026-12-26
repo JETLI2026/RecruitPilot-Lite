@@ -132,6 +132,50 @@ def write_csv(path,raw,codec,fields,rows):
         with patch("direct.subprocess.run",return_value=SimpleNamespace(returncode=42)) as mock:
             with self.assertRaises(ValueError):cli.scoped_unread("示例岗位 _ 测试市 8-10K",40)
             self.assertEqual(mock.call_count,1)
+    def test_cross_job_restore_once_then_continue_by_name(self):
+        import json, os
+        from uuid import uuid4
+        from direct import ProtectedCLI,current_chat
+        from unittest.mock import Mock
+        target=PROFILE["platform_job"]
+        base,_,suffix=target.partition(" _ ")
+        def manifest(title,key,items):
+            f=self.root/("scope-"+uuid4().hex+".json")
+            data={"binding":{"label":title,"jobKey":key,"base":base,"city":suffix.rsplit(" ",1)[0]},"items":items}
+            f.write_text(json.dumps(data),encoding="utf8")
+            tick=100+len(list(self.root.glob("scope-*.json")))
+            os.utime(f,(tick,tick))
+            return data,f
+        scope,_=manifest(target,"100",[{"name":"示例甲","job":base,"jobProven":True}])
+        manifest("其他岗位 _ 异地 8-10K","200",[])
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.work=self.root
+        # Candidate may already be read; an empty fresh unread list is valid.
+        cli.scoped_unread=Mock(side_effect=lambda t,n:manifest(t,"100",[]))
+        chat="成功进入候选人聊天：示例甲\n沟通职位: "+target
+        cli.call=Mock(return_value=(0,chat,self.root/"read.log"))
+        for _ in range(3):
+            self.assertEqual(current_chat(cli,"示例甲","示例岗位",self.profiles,self.ledger,scope)[0],chat)
+        cli.scoped_unread.assert_called_once_with(target,40)
+        self.assertEqual(cli.call.call_count,3)
+        cli.call.assert_called_with("read","chat","示例甲","--strict")
+    def test_restore_failure_stops_before_open_chat(self):
+        import json
+        from direct import ProtectedCLI,current_chat
+        from unittest.mock import Mock
+        target=PROFILE["platform_job"]
+        scope={"binding":{"label":target,"jobKey":"100"}}
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.work=self.root
+        cli.scoped_unread=Mock(side_effect=ValueError("平台保护停止"))
+        cli.call=Mock()
+        with self.assertRaisesRegex(ValueError,"平台保护停止"):
+            current_chat(cli,"示例甲","示例岗位",self.profiles,self.ledger,scope)
+        cli.call.assert_not_called()
+    def test_chat_diagnostic_retains_rc_and_log_no_retry(self):
+        from direct import current_chat
+        cli=FakeCLI(self.root,[(1,"未在聊天列表中找到候选人：示例甲")])
+        with self.assertRaisesRegex(ValueError,"CLI rc=1.*fake-1.log.*未在聊天列表中找到候选人"):
+            current_chat(cli,"示例甲","示例岗位",self.profiles,self.ledger)
+        self.assertEqual(len(cli.calls),1)
     def test_platform_stop_does_not_continue_or_confirm(self):
         cli=FakeCLI(self.root,[(42,"平台已停止自动操作")])
         r=greet_screen(cli,self.profiles,self.ledger,self.log,"示例岗位",self.ds,self.pool,3)

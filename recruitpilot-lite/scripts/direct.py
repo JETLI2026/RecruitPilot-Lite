@@ -4,7 +4,7 @@ The only temporary legacy dependency is the existing protected boss CLI gateway
 (preflight, shared account lock, throttling, timeout/risk-stop). First real use
 requires authorized exclusive cutover/pilot and verified migration of prior actions.
 """
-import argparse, contextlib, json, os, re, subprocess, time
+import argparse, contextlib, json, os, re, subprocess, sys, time
 from pathlib import Path
 from uuid import uuid4
 from profiles import get_profile, chat_job_match, route_unread, load_store
@@ -93,6 +93,29 @@ class ProtectedCLI:
             # Recheck the same account protection before the bounded retry.
             if self.shell("throttle.sh","session","--reason-code") or self.shell("throttle.sh","check","read","1"):
                 raise ValueError("平台保护停止，不重试")
+
+    def prepare_chat_scope(self,title,scope):
+        # Native unread manifests are a breadcrumb for the last selected job in
+        # this workspace, not proof of the live page or a candidate's identity.
+        if scope and (scope.get("binding") or {}).get("label")!=title:
+            raise ValueError("未读回执岗位与本次目标不符，请按目标岗读取未读")
+        manifests=[p for p in self.work.glob("scope-*.json")
+                   if re.fullmatch(r"scope-[0-9a-f]{32}\.json",p.name)]
+        if not manifests and not scope:
+            return scope
+        latest=None
+        if manifests:
+            path=max(manifests,key=lambda p:(p.stat().st_mtime_ns,p.name))
+            try:latest=json.loads(path.read_text(encoding="utf8"))
+            except (OSError,ValueError):pass
+        binding=(latest or {}).get("binding") or {}
+        if binding.get("label")==title and binding.get("jobKey") not in (None,"","-1"):
+            return scope
+        # Reuse the existing guarded per-job entry once on a known change.
+        # Keep the original scope for a conversation already read (red dot gone).
+        fresh,_=self.scoped_unread(title,40)
+        print("承接岗位已恢复："+title,file=sys.stderr)
+        return scope or fresh
 
 
 def required_profile(profiles,job):
@@ -215,10 +238,16 @@ def unread_list(cli,limit=100):
 
 def current_chat(cli,name,job,profiles,ledger=None,scope=None):
     title=required_profile(profiles,job)
+    if isinstance(cli,ProtectedCLI):
+        scope=cli.prepare_chat_scope(title,scope)
     rc,raw,path=cli.call("read","chat",name,"--strict")
     labels=re.findall(r"^沟通职位:\s*(.+)$",raw,re.M)
-    if rc!=0 or re.findall(r"^成功进入候选人聊天：(.+)$",raw,re.M)!=[name] or len(labels)!=1 or not chat_job_match(profiles,job,labels[0],name,ledger,scope):
-        raise ValueError("当前会话无法确认，停止写动作")
+    if rc!=0:
+        missing=next((line.strip() for line in raw.splitlines() if "未在聊天列表中找到候选人：" in line),"")
+        detail=("；"+missing+"；请确认当前目标岗位筛选") if missing else ""
+        raise ValueError(f"当前会话无法确认，停止写动作（CLI rc={rc}；日志={path}{detail}）")
+    if re.findall(r"^成功进入候选人聊天：(.+)$",raw,re.M)!=[name] or len(labels)!=1 or not chat_job_match(profiles,job,labels[0],name,ledger,scope):
+        raise ValueError(f"当前会话或岗位无法确认，停止写动作（日志={path}）")
     return raw,path
 
 def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None):
