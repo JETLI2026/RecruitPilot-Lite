@@ -20,7 +20,7 @@ class ProtectedCLI:
         self.sequence=0
         self.last_write=None
         self.env=os.environ.copy()
-        for k in ("PACE_DRY","HEALTH_SCRIPT"):
+        for k in ("PACE_DRY","HEALTH_SCRIPT","RP_LITE_CURRENT_CHAT"):
             self.env.pop(k,None)
         self.env["BOSS_BROWSER_HEADLESS"]="false"
         self.env["RECRUIT_BROWSER_HIDDEN"]="false"
@@ -61,6 +61,21 @@ class ProtectedCLI:
         if kind!="read":self.last_write=time.monotonic()
         raw=f.read_text(encoding="utf8",errors="replace") if f.is_file() else ""
         return rc,raw,f
+
+    def read_current_chat(self,name):
+        original=self.env
+        loader=Path(__file__).with_name("current-chat-loader.mjs").resolve()
+        self.env={**original,"RP_LITE_CURRENT_CHAT":"1","BOSS_RUN_NO_RISKSCAN":"0","BOSS_RUN_REQUIRE_HEADED":"1",
+                  "NODE_OPTIONS":(original.get("NODE_OPTIONS","")+' --import="'+loader.as_uri()+'"').strip()}
+        try:
+            rc,raw,path=self.call("read","chat",name,"--strict")
+        finally:
+            self.env=original
+        marker="[Lite] 当前会话同页读取（未重复点击名单）"
+        lines=raw.splitlines(keepends=True)
+        if rc==0 and sum(l.rstrip("\r\n")==marker for l in lines)!=1:
+            raise ValueError("同页读取回执缺失，停止，不换入口（日志="+str(path)+"）")
+        return rc,"".join(l for l in lines if l.rstrip("\r\n")!=marker),path
 
     def scoped_unread(self,title,limit):
         base,sep,suffix=title.partition(" _ ")
@@ -238,11 +253,14 @@ def unread_list(cli,limit=100):
     if rc!=0:raise ValueError(f"未读清点失败 {rc}，不报告清零")
     return unread(raw),path
 
-def current_chat(cli,name,job,profiles,ledger=None,scope=None):
+def current_chat(cli,name,job,profiles,ledger=None,scope=None,current_only=False):
     title=required_profile(profiles,job)
     if isinstance(cli,ProtectedCLI):
         scope=cli.prepare_chat_scope(title,scope)
-    rc,raw,path=cli.call("read","chat",name,"--strict")
+    if current_only and isinstance(cli,ProtectedCLI):
+        rc,raw,path=cli.read_current_chat(name)
+    else:
+        rc,raw,path=cli.call("read","chat",name,"--strict")
     labels=re.findall(r"^沟通职位:\s*(.+)$",raw,re.M)
     if rc!=0:
         missing=next((line.strip() for line in raw.splitlines() if "未在聊天列表中找到候选人：" in line),"")
@@ -251,6 +269,26 @@ def current_chat(cli,name,job,profiles,ledger=None,scope=None):
     if re.findall(r"^成功进入候选人聊天：(.+)$",raw,re.M)!=[name] or len(labels)!=1 or not chat_job_match(profiles,job,labels[0],name,ledger,scope):
         raise ValueError(f"当前会话或岗位无法确认，停止写动作（日志={path}）")
     return raw,path
+
+def stable_chat_snapshot(raw):
+    """Ignore only the verified volatile activity field in the summary header."""
+    lines=raw.splitlines(keepends=True)
+    # A returned same-page proof log is itself a valid next-action snapshot.
+    # Ignore only our exact first-line diagnostic immediately before the CLI chat header.
+    if (len(lines)>1 and lines[0].rstrip("\r\n")=="[Lite] 当前会话同页读取（未重复点击名单）"
+            and lines[1].startswith("成功进入候选人聊天：")):
+        lines=lines[1:]
+        raw="".join(lines)
+    header=[i for i,l in enumerate(lines) if l.rstrip("\r\n")=="人才摘要："]
+    messages=[i for i,l in enumerate(lines) if l.rstrip("\r\n")=="当前已加载聊天消息："]
+    if len(header)==len(messages)==1 and header[0]<messages[0]:
+        hits=[i for i in range(header[0]+1,messages[0])
+              if re.fullmatch(r"活跃状态: (刚刚活跃|今日活跃)",lines[i].rstrip("\r\n"))]
+        # Preserve unexpected fields, duplicate metadata, and all message/body evidence.
+        if len(hits)==1:
+            return "".join(l for i,l in enumerate(lines) if i!=hits[0])
+    return raw
+
 
 def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None,alias=None):
     step=next_step(profiles,ledger,journal,job,name,chat,obs,scope)
@@ -274,11 +312,11 @@ def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None,alias=N
     act=step["next"]
     if act not in ("request","reply","agree"):return step
     # Only process the explicitly bound current conversation. No unrelated-candidate scan.
-    before,path=current_chat(cli,name,job,profiles,ledger,scope)
-    if before!=chat:
+    before,path=current_chat(cli,name,job,profiles,ledger,scope,current_only=True)
+    if stable_chat_snapshot(before)!=stable_chat_snapshot(chat):
         return {"next":"review","reason":"同一会话实际消息已变，请重新判断"}
     aid=uuid4().hex
-    stage(journal,ledger,aid,name,job,act)
+    stage(journal,ledger,aid,name,job,act,faq_topic=step.get("faq_topic"))
     if isinstance(cli,ProtectedCLI):bind(cli,journal,aid,act,name,job)
     if act=="request":rc,raw,receipt=cli.call("resume","action","request-attachment-resume")
     elif act=="agree":rc,raw,receipt=cli.call("resume","action","agree-resume")
@@ -290,7 +328,7 @@ def intake_step(cli,profiles,ledger,journal,job,name,obs,chat,scope=None,alias=N
         else:finish(journal,ledger,aid,"not-sent",receipt)
         return {"next":"review","status":"not-sent","id":aid,"receipt":str(receipt)}
     if isinstance(cli,ProtectedCLI) and rc==0:
-        after,proof=current_chat(cli,name,job,profiles,ledger,scope)
+        after,proof=current_chat(cli,name,job,profiles,ledger,scope,current_only=True)
         if actual_intake_proof(before,after,act,step.get("text","")):
             oid=settle(cli,journal,ledger,aid,"confirmed",proof)
             return {"next":"done","status":"confirmed","id":aid,"official_id":oid,"proof":str(proof)}

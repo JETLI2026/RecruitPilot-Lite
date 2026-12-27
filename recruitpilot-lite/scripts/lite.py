@@ -16,6 +16,7 @@ HEADER = ["序号", "姓名", "应聘岗位", "现职/背景", "评级", "状态
           "in_moka_pool", "moka_app_id", "moka_in_at", "moka_stage", "recommend_at", "recommend_to",
           "interview_at", "reject_reason"]
 ACTIONS = {"greet": "已打招呼", "reply": "已回复", "request": "已要简历", "agree": "简历已收"}
+FAQ_TOPICS = ("工作时间", "出差", "工作地点", "岗位职责", "薪酬")
 STAGES = ["", "未触达", "初筛通过", "已打招呼", "已回复", "已要简历", "简历已收", "已归档", "简历已入库", "已推荐", "已约面"]
 
 
@@ -176,7 +177,7 @@ def save_journal(path, records):
             os.unlink(temp)
 
 
-def stage(path, ledger_path, action_id, name, job, action, rating=None, basis=None):
+def stage(path, ledger_path, action_id, name, job, action, rating=None, basis=None, faq_topic=None):
     require_sandbox(path)
     require_sandbox(ledger_path)
     records = journal(path)
@@ -186,7 +187,11 @@ def stage(path, ledger_path, action_id, name, job, action, rating=None, basis=No
     old = row["状态"] if row else ""
     if action == "greet" and old not in ("", "未触达", "初筛通过"):
         raise ValueError("台账已有联系或更后阶段")
-    if action in ("request", "reply") and (old in ("已要简历", "简历已收", "已归档", "简历已入库", "已推荐", "已约面") or old not in STAGES):
+    if faq_topic is not None and (action != "reply" or faq_topic not in FAQ_TOPICS):
+        raise ValueError("仅允许明确的岗位常见问答类别")
+    if faq_topic is not None and (old not in STAGES or old in ("简历已收", "已归档", "简历已入库", "已推荐", "已约面")):
+        raise ValueError("附件收取或后续阶段由原流程或人工处理")
+    if action in ("request", "reply") and faq_topic is None and (old in ("已要简历", "简历已收", "已归档", "简历已入库", "已推荐", "已约面") or old not in STAGES):
         raise ValueError("已索取/收到或已有其他处理阶段")
     if action == "agree" and (old in ("简历已收", "已归档", "简历已入库", "已推荐", "已约面") or old not in STAGES):
         raise ValueError("已收或已有其他处理阶段")
@@ -195,12 +200,15 @@ def stage(path, ledger_path, action_id, name, job, action, rating=None, basis=No
     if any(r["id"] == action_id for r in records):
         raise ValueError("动作编号已存在")
     if any(key(r["name"], r["job"]) == key(name, job) and r["action"] == action
+           and (action != "reply" or r.get("faq_topic") == faq_topic)
            and r["status"] != "not-sent" for r in records):
         raise ValueError("该同类动作已确认或待核，不可重发")
     records.append({"id": action_id, "name": name, "job": job, "action": action, "status": "pending",
                     "created": datetime.now(timezone.utc).isoformat()})
     if action == "greet":
         records[-1].update(rating=rating, basis=basis)
+    if faq_topic is not None:
+        records[-1]["faq_topic"]=faq_topic
     save_journal(path, records)
     return records[-1]
 

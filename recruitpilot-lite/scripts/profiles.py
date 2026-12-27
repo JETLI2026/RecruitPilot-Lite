@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from lite import require_sandbox, save_journal, unread, read_ledger
+from lite import require_sandbox, save_journal, unread, read_ledger, FAQ_TOPICS
 
 FIELDS = {
     "job":"内部岗位准确名称",
@@ -16,6 +16,7 @@ FIELDS = {
     "work_location":"工作地点、出差或坐班要求",
     "salary":"已确认的薪酬范围或 HR 面议口径",
     "resume_phrase":"已配置的求简历常用语原文（可明确为空、只用平台按钮）",
+    "faq":"可选：HR 确认的岗位常见问答原文（不配置则不自动答疑）",
 }
 LISTS={"responsibilities","must_have","preferred","not_fit"}
 
@@ -26,6 +27,13 @@ def gaps(profile):
     missing=[]
     for k,q in FIELDS.items():
         v=profile.get(k)
+        if k=="faq":
+            if "faq" in profile and (not isinstance(v,dict) or any(
+                topic not in FAQ_TOPICS or not isinstance(answer,str) or not answer.strip()
+                or answer!=answer.strip() or len(answer)>300 or "\n" in answer or "\r" in answer or "\t" in answer
+                for topic,answer in v.items())):
+                missing.append(k)
+            continue
         if k in LISTS:
             if not isinstance(v,list) or (k in ("responsibilities","must_have") and not v):
                 missing.append(k)

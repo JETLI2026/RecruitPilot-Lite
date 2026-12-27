@@ -14,7 +14,7 @@ def main():
             subprocess.run([a.bash,"-n",f.as_posix()],check=True)
         ver=subprocess.run([a.bash,"-c","boss version"],capture_output=True,text=True,encoding="utf8",errors="replace",check=True).stdout
         if "@viyzhu/boss-cli-fork 0.8.13" not in ver:raise SystemExit("CLI版本不是0.8.13，请核对，不自动升级")
-        for f in sorted(list((GUARD/"scripts").rglob("*.mjs"))+list((ROOT/"_deliver/RP216/candidate/scripts").rglob("*.mjs"))+[ROOT/"recruitpilot-lite/scripts/recommend-select-loader.mjs"]):
+        for f in sorted(list((GUARD/"scripts").rglob("*.mjs"))+list((ROOT/"_deliver/RP216/candidate/scripts").rglob("*.mjs"))+[ROOT/"recruitpilot-lite/scripts/recommend-select-loader.mjs",ROOT/"recruitpilot-lite/scripts/current-chat-loader.mjs"]):
             subprocess.run([a.bash,"-c",'node --check "$1"',"lite",f.as_posix()],check=True)
         print("脚本语法、实际CLI版本检查通过；未打开浏览器。")
         return

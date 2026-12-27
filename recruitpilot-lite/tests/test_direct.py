@@ -277,6 +277,115 @@ def write_csv(path,raw,codec,fields,rows):
         self.assertEqual(cli.calls[-1],("resume","action","request-attachment-resume"))
         self.assertEqual(r["status"],"not-sent")
         self.assertEqual(journal(self.log)[0]["status"],"not-sent")
+    def test_intake_activity_only_does_not_repeat_review(self):
+        from unittest.mock import Mock,patch
+        from direct import ProtectedCLI
+        title=PROFILE["platform_job"]
+        chat=("成功进入候选人聊天：示例甲\n附件简历消息：未发现（仅当前已加载消息）\n"
+              "人才摘要：\n姓名: 示例甲\n沟通职位: "+title+"\n当前已加载聊天消息：\n"
+              "[you] 09:00 合成招呼\n[candidate] 09:01 有意向")
+        before=chat.replace("姓名: 示例甲\n","姓名: 示例甲\n活跃状态: 刚刚活跃\n")
+        after=before+"\n[system] 09:02 简历请求已发送"
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.work=self.root
+        cli.read_current_chat=Mock(side_effect=[(0,before,self.root/"before.log"),
+                                                (0,after,self.root/"after.log")])
+        cli.call=Mock(return_value=(0,"已点击确认",self.root/"write.log"))
+        obs={"fit":"suitable","basis":"合成技能","attachment":"none-visible","request_state":"not-found"}
+        with patch("direct.bind") as bind,patch("direct.settle",return_value="synthetic") as settle:
+            result=intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat)
+        self.assertEqual(result["status"],"confirmed")
+        self.assertEqual(cli.read_current_chat.call_count,2)
+        self.assertEqual(cli.call.call_count,1)
+        bind.assert_called_once();settle.assert_called_once()
+        cli.call.assert_called_once_with("resume","action","request-attachment-resume")
+
+    def test_current_read_uses_guarded_chat_and_requires_marker(self):
+        from unittest.mock import Mock
+        from direct import ProtectedCLI
+        cli=ProtectedCLI.__new__(ProtectedCLI); cli.env={"TEST":"1"}
+        raw="[Lite] 当前会话同页读取（未重复点击名单）\n合成回包"
+        cli.call=Mock(return_value=(0,raw,self.root/"read.log"))
+        self.assertEqual(cli.read_current_chat("示例甲")[1],"合成回包")
+        cli.call.assert_called_once_with("read","chat","示例甲","--strict")
+        self.assertEqual(cli.env,{"TEST":"1"})
+        cli.call=Mock(return_value=(0,"无同页标记",self.root/"read.log"))
+        with self.assertRaisesRegex(ValueError,"同页读取回执缺失"):
+            cli.read_current_chat("示例甲")
+        self.assertEqual(cli.env,{"TEST":"1"})
+
+    def test_current_read_failure_never_writes_or_reopens(self):
+        from unittest.mock import Mock,patch
+        from direct import ProtectedCLI
+        cli=ProtectedCLI.__new__(ProtectedCLI); cli.work=self.root
+        cli.read_current_chat=Mock(return_value=(1,"当前会话不符",self.root/"read.log"))
+        cli.call=Mock()
+        chat="成功进入候选人聊天：示例甲\n沟通职位: "+PROFILE["platform_job"]+"\n附件简历消息：未发现（仅当前已加载消息）"
+        obs={"fit":"suitable","basis":"合成技能","attachment":"none-visible","request_state":"not-found"}
+        with patch("direct.bind") as bind:
+            with self.assertRaisesRegex(ValueError,"当前会话无法确认"):
+                intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat)
+            bind.assert_not_called()
+        cli.call.assert_not_called()
+        self.assertFalse(self.log.exists())
+
+    def test_faq_reply_reuses_same_page_proof_and_receipt(self):
+        from unittest.mock import Mock,patch
+        from profiles import get_profile
+        from direct import ProtectedCLI
+        p={**get_profile(self.profiles,"示例岗位"),"faq":{"出差":"每周约三天省内出差。"}}
+        rev=save_draft(self.profiles,p);confirm(self.profiles,p["job"],rev["draft_revision"])
+        question="[candidate] 09:01 要出差吗？"
+        title=p["platform_job"]
+        chat=("成功进入候选人聊天：示例甲\n附件简历消息：未发现（仅当前已加载消息）\n沟通职位: "+title+"\n"+question)
+        after=chat+"\n[you] 09:02 每周约三天省内出差。"
+        cli=ProtectedCLI.__new__(ProtectedCLI);cli.work=self.root
+        cli.read_current_chat=Mock(side_effect=[(0,chat,self.root/"before.log"),(0,after,self.root/"after.log")])
+        cli.call=Mock(return_value=(0,"文本已提交",self.root/"send.log"))
+        obs={"fit":"suitable","basis":"合成岗位技能","attachment":"none-visible","request_state":"not-found","faq_topic":"出差","faq_question":question,"text":"不得使用此自编文字"}
+        with patch("direct.bind") as bind,patch("direct.settle",return_value="synthetic") as settle:
+            result=intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat)
+        self.assertEqual(result["status"],"confirmed")
+        cli.call.assert_called_once_with("reply","send","--text","每周约三天省内出差。")
+        self.assertEqual(cli.read_current_chat.call_count,2)
+        self.assertEqual(journal(self.log)[0]["faq_topic"],"出差")
+        bind.assert_called_once();settle.assert_called_once()
+
+    def test_prior_same_page_proof_is_valid_next_snapshot(self):
+        from direct import stable_chat_snapshot
+        marker="[Lite] 当前会话同页读取（未重复点击名单）"
+        chat=("成功进入候选人聊天：示例甲\n附件简历消息：未发现（仅当前已加载消息）\n人才摘要：\n"
+              "姓名: 示例甲\n活跃状态: 今日活跃\n沟通职位: 示例岗位\n当前已加载聊天消息：\n"
+              "[candidate] 09:01 是什么岗位？\n[you] 09:02 实施交付岗")
+        self.assertEqual(stable_chat_snapshot(marker+"\n"+chat),stable_chat_snapshot(chat))
+        self.assertEqual(stable_chat_snapshot(marker+"\r\n"+chat),stable_chat_snapshot(chat))
+        for changed in (chat+"\n[candidate] 09:03 不考虑了",chat+"\n"+marker,marker+"\n"+marker+"\n"+chat,
+                        chat.replace("示例甲","示例乙"),chat.replace("未发现","已收到"),chat.replace("实施交付岗","销售岗")):
+            self.assertNotEqual(stable_chat_snapshot(changed),stable_chat_snapshot(chat))
+        raw="成功进入候选人聊天：示例甲\n沟通职位: 示例岗位"
+        self.assertEqual(stable_chat_snapshot(marker+"\n"+raw),raw)
+
+    def test_intake_actual_chat_change_still_stops(self):
+        from direct import stable_chat_snapshot
+        title=PROFILE["platform_job"]
+        chat=("成功进入候选人聊天：示例甲\n附件简历消息：未发现（仅当前已加载消息）\n"
+              "人才摘要：\n姓名: 示例甲\n活跃状态: 今日活跃\n沟通职位: "+title+
+              "\n当前已加载聊天消息：\n[you] 09:00 合成招呼\n[candidate] 09:01 有意向")
+        obs={"fit":"suitable","basis":"合成技能","attachment":"none-visible","request_state":"not-found"}
+        self.assertEqual(stable_chat_snapshot(chat),stable_chat_snapshot(chat.replace("今日活跃","刚刚活跃")))
+        for changed in (chat+"\n[candidate] 09:02 合成新回复",
+                        chat.replace("未发现","已收到"),
+                        chat+"\n[candidate] 09:02 对方想发送附件简历给您，您是否同意 · 拒绝",
+                        chat.replace("有意向","拒绝"),
+                        chat+"\n活跃状态: 刚刚活跃",
+                        chat.replace("今日活跃","未知状态"),
+                        chat.replace("姓名: 示例甲","姓名: 示例乙")):
+            with self.subTest(changed=changed):
+                cli=FakeCLI(self.root,[(0,changed)])
+                result=intake_step(cli,self.profiles,self.ledger,self.log,"示例岗位","示例甲",obs,chat)
+                self.assertEqual(result["next"],"review")
+                self.assertEqual(cli.calls,[("read","chat","示例甲","--strict")])
+                self.assertFalse(self.log.exists())
+
     def test_actual_reply_evidence_not_click_message(self):
         chat="成功进入候选人聊天：示例甲\n沟通职位: 示例岗位\n[you] 21:46 合成问候"
         self.assertTrue(actual_greet_proof(chat,"示例甲","示例岗位","21:46","合成问候"))

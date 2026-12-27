@@ -3,7 +3,7 @@ No browser/network automation; observations come from the authorized executor.
 """
 import argparse, json, re
 from pathlib import Path
-from lite import read_ledger, find_row, journal, key
+from lite import read_ledger, find_row, journal, key, FAQ_TOPICS, STAGES
 from profiles import get_profile, chat_job_match
 
 def next_step(profile_store,ledger,action_log,job,name,chat,observation,scope=None):
@@ -38,6 +38,24 @@ def next_step(profile_store,ledger,action_log,job,name,chat,observation,scope=No
         return {"next":"agree"}  # existing executor checks actual attachment card
     if attachment!="none-visible":
         return {"next":"human-review","reason":"当前附件状态未核实"}
+    if "faq_topic" in observation:
+        # Semantic intent comes from the current candidate's actual question, not keywords.
+        # Only the HR-confirmed exact answer can be sent; never use generated free text.
+        topic=observation.get("faq_topic")
+        question=observation.get("faq_question")
+        configured=profile.get("faq") or {}
+        messages=[l for l in chat.splitlines() if l.startswith(("[candidate]","[you]"))]
+        if topic not in FAQ_TOPICS or not isinstance(configured,dict) or not configured.get(topic):
+            return {"next":"human-review","reason":"该问题没有明确的已确认岗位答复"}
+        if not isinstance(question,str) or not question.startswith("[candidate] ") or not messages or messages[-1]!=question:
+            return {"next":"human-review","reason":"当前最后一条候选人提问未核实"}
+        if status not in STAGES or status in ("简历已收","已归档","简历已入库","已推荐","已约面"):
+            return {"next":"human-review","reason":"该阶段问题留给HR"}
+        answer=configured[topic]
+        if any(r.get("action")=="reply" and r.get("faq_topic")==topic and r["status"]!="not-sent" for r in previous) or any(
+                l.startswith("[you] ") and (l.endswith(" "+answer) or l=="[you] "+answer) for l in messages):
+            return {"next":"human-review","reason":"相同问答已有回复，避免重复"}
+        return {"next":"reply","text":answer,"faq_topic":topic,"after":"本次答疑确认后按原流程判断是否继续求简历"}
     if observation.get("request_state") in ("requested","declined") or "request" in confirmed or status=="已要简历":
         return {"next":"skip","reason":"已有索取记录或明确拒绝，不重复"}
     if observation.get("request_state")!="not-found":
@@ -51,7 +69,7 @@ def next_step(profile_store,ledger,action_log,job,name,chat,observation,scope=No
                    and not any(l.startswith("[you]") for l in chat.splitlines())
                    and status in ("","未触达","初筛通过"))
     if observation.get("button")=="unavailable-confirmed-not-sent" or incoming_only:
-        if "reply" in confirmed or observation.get("resume_text_already_sent"):
+        if any(r["action"]=="reply" and r["status"]=="confirmed" and not r.get("faq_topic") for r in previous) or observation.get("resume_text_already_sent"):
             return {"next":"human-review","reason":"常用语已发，不重复；请核对求简历按钮"}
         phrase=profile["resume_phrase"]
         if not phrase and incoming_only:

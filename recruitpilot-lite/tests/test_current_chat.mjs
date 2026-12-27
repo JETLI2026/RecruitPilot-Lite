@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import { readAlreadyOpened, patchCurrentChat } from "../scripts/current-chat-loader.mjs";
+const page={url:()=>"/web/chat/index"};
+const calls=[];
+const wait=async(p,n)=>{calls.push("wait:"+n);assert.equal(p,page);};
+const render=async(p,n)=>{calls.push("render:"+n);return "snapshot";};
+assert.equal(await readAlreadyOpened(page,"合成人",true,u=>u==="/web/chat/index",wait,render),"snapshot");
+assert.deepEqual(calls,["wait:合成人","render:合成人"]);
+await assert.rejects(()=>readAlreadyOpened(page,"合成人",true,()=>false,wait,render));
+await assert.rejects(()=>readAlreadyOpened(page,"合成人",true,()=>true,async()=>{throw new Error("wrong chat");},async()=>{throw new Error("must not render");}),/wrong chat/);
+const src="export async function runOpenCandidateChat(page, candidateName, exact = true) { await ensureChatListReady(page); }";
+const transformed=patchCurrentChat(src,"file:///current-chat-loader.mjs");
+assert.ok(transformed.indexOf("readAlreadyOpened(page,")<transformed.indexOf("ensureChatListReady(page)"));
+assert.throws(()=>patchCurrentChat("unexpected source","file:///x"));
+console.log("current-chat: 3 scenarios passed");
